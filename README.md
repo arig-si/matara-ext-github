@@ -74,19 +74,15 @@ Installation tokens are subject to GitHub repository rules and organization poli
 
 ## Load a Floor with Station setup
 
-This setup uses a Docker container per Work Item. Extend the matching runner image. The Station image needs `gh` (stock GitHub CLI, from your package manager or GitHub's releases), `git`, `curl` and `jq`, plus trusted CA certificates; any Linux image that has them works, whatever its distribution or CPU type. The setup command `github-station-login` is a short POSIX shell script that you can read from top to bottom; the Extension image carries it at `/usr/local/bin/github-station-login` and the Station image copies it from there. Set `RUNNER_IMAGE` to the tag or digest of a runner image with `MATARA_REVISION` support first.
+This setup uses a Docker container per Work Item. Matara puts the runner into the container itself, so the Station image does not need to be built on a runner image: any image Matara can run a Station on works (see the Station image requirements in the `matara-docker` README). For this Extension the image also needs `gh` (stock GitHub CLI, from your package manager or GitHub's releases), `git`, `curl` and `jq`, plus trusted CA certificates. The setup command `github-station-login` is a short POSIX shell script that you can read from top to bottom; the Extension image carries it at `/usr/local/bin/github-station-login` and the Station image copies it from there.
 
 ```sh
-docker build --build-arg RUNNER_IMAGE="${RUNNER_IMAGE:?Set RUNNER_IMAGE to the matching matarunner image}" \
-  --tag matarunner-github:local - <<'DOCKERFILE'
-ARG RUNNER_IMAGE
-FROM ${RUNNER_IMAGE}
-USER root
+docker build --tag matarunner-github:local - <<'DOCKERFILE'
+FROM debian:stable-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gh git curl jq ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/arig-si/matara-ext-github:latest /usr/local/bin/github-station-login /usr/local/bin/github-station-login
-USER 1000:1000
 DOCKERFILE
 mkdir -p floors/github
 ```
