@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light dark;
+  font: 1rem/1.55 system-ui, sans-serif;
+  --canvas: #f4f6fa;
+  --paper: #fff;
+  --ink: #17243a;
+  --muted: #46566f;
+  --line: #c9d3e1;
+  --accent: #234ab6;
+  --accent-text: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #101622;
+    --paper: #192336;
+    --ink: #e7eefc;
+    --muted: #b7c6e0;
+    --line: #536282;
+    --accent: #aec3ff;
+    --accent-text: #14254c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+main { width: min(100% - 2rem, 42rem); margin: clamp(2rem, 8vw, 5rem) auto; }
+header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+p { margin: 0 0 1rem; }
+.product { color: var(--muted); margin-bottom: .25rem; font-weight: 600; }
+h1, h2, h3 { margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(2.5rem, 7vw, 3.75rem); letter-spacing: -.04em; }
+h2 { margin-bottom: .75rem; font-size: 1.35rem; }
+h3 { font-size: 1.05rem; }
+#message:not(:empty) { margin: 1rem 0; color: var(--muted); }
+section, article { padding: 1.25rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--paper); }
+section { margin-top: 1.5rem; }
+article + article { margin-top: .75rem; }
+article ul, article p { margin: .5rem 0 0; overflow-wrap: anywhere; }
+label { display: block; margin-bottom: .25rem; font-weight: 600; }
+select, input { display: block; width: min(100%, 23rem); padding: .55rem .75rem; margin-bottom: 1rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--paper); color: var(--ink); font: inherit; }
+button, .button { display: inline-block; padding: .55rem .85rem; border: 1px solid transparent; border-radius: .35rem; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+.secondary { background: var(--paper); border-color: var(--line); color: var(--ink); }
+.section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin: 1.5rem 0 .5rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

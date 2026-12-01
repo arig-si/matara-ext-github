@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>GitHub Extension · Matara</title>
+  <link rel="stylesheet" href="/owner.css">
+  <script src="/owner.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="product">Matara Extensions</p>
+      <h1>GitHub</h1>
+    </header>
+    <p id="message" role="status">Checking Owner access…</p>
+    <noscript><p>Enable JavaScript and reopen the Owner link to connect GitHub.</p></noscript>
+    <section id="setup" hidden aria-labelledby="setup-title">
+      <h2 id="setup-title">Connect a GitHub App</h2>
+      <p>Choose where to create the App. GitHub will confirm the account and let you choose which repositories to install it on. Each Station token covers repositories from one account.</p>
+      <form id="chooser">
+        <label for="account">GitHub account</label>
+        <select id="account">
+          <option value="personal">Personal account</option>
+          <option value="organisation">Organisation</option>
+        </select>
+        <div id="organisation" hidden>
+          <label for="organisation-handle">Organisation handle</label>
+          <input id="organisation-handle" maxlength="39" autocomplete="organization"
+                 autocapitalize="off" spellcheck="false" placeholder="your-organisation"
+                 data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
+        </div>
+        <button id="continue" type="submit">Continue to GitHub</button>
+      </form>
+    </section>
+    <section id="connected" hidden aria-labelledby="app-title">
+      <h2 id="app-title">Connected App</h2>
+      <p id="app"></p>
+      <a class="button" id="install" rel="noreferrer">Manage installations on GitHub</a>
+      <div class="section-heading">
+        <h2>Installations</h2>
+        <button id="refresh" class="secondary" type="button">Refresh</button>
+      </div>
+      <p id="installation-note" role="status"></p>
+      <div id="installations"></div>
+    </section>
+  </main>
+</body>
+</html>
