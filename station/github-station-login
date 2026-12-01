@@ -1,0 +1,196 @@
+#!/bin/sh
+# Station setup for the Matara GitHub Extension.
+#
+#   github-station-login [--commit-name NAME]
+#
+# Asks Matara for a GitHub App installation token, writes it as the login file of
+# `gh`, makes Git use `gh` for github.com over HTTPS, sets the commit identity, and
+# starts one background worker that swaps in a fresh token before the old one expires.
+# Needs gh, git, curl and jq on PATH. The token is never printed.
+
+set -eu
+umask 077
+
+HOST=github.com
+CONTENT_TYPE='text/vnd.matara.github-station-refusal; charset=utf-8'
+
+die() { echo "github-station-login: $*" >&2; exit 1; }
+need() { eval "[ -n \"\${$1:-}\" ]" || die "$1 is required"; }
+
+for tool in gh git curl jq; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is required but was not found on PATH"
+done
+
+name=
+case $# in
+  0) ;;
+  2) [ "$1" = --commit-name ] || die "usage: github-station-login [--commit-name NAME]"; name=$2 ;;
+  *) die "usage: github-station-login [--commit-name NAME]" ;;
+esac
+
+for var in MATARA_URL MATARA_TOKEN MATARA_WORK_ITEM_ID MATARA_RUN MATARA_ENV_FILE HOME; do need "$var"; done
+case $MATARA_WORK_ITEM_ID in *[!A-Za-z0-9-]*) die "invalid Matara Work Item or run" ;; esac
+case $MATARA_RUN in *[!0-9]*) die "invalid Matara Work Item or run" ;; esac
+case $HOME in /*) ;; *) die "HOME must be an absolute path" ;; esac
+
+# Keep the bearer out of everything we start except curl's stdin.
+bearer=$MATARA_TOKEN
+unset MATARA_TOKEN GH_TOKEN GITHUB_TOKEN GH_PATH GH_DEBUG
+case $bearer in *[!!-~]*) die "invalid Matara bearer" ;; esac
+
+endpoint="${MATARA_URL%/}/work_items/$MATARA_WORK_ITEM_ID/extensions/si.arig.matara.github/token"
+dir="$HOME/.matara-github/$MATARA_WORK_ITEM_ID/$MATARA_RUN"
+
+# Asks Matara for a token (the answer is kept in a private file only while it is read).
+# Returns 0 and sets token, expires (epoch seconds) and email,
+# 1 with the message in $error, or 2 when Matara says to stop asking (message in $error).
+mint() {
+  body="$dir/response"
+  result=0
+  ask || result=$?
+  rm -f "$body"
+  return "$result"
+}
+
+ask() {
+  meta=$(printf 'Authorization: Bearer %s\n' "$bearer" |
+    curl -q --silent --globoff --max-time 30 --max-filesize 65536 --proto '=http,https' \
+      --header @- --request POST --output "$body" \
+      --write-out '%{content_type} %{http_code}' --url "$endpoint" 2>/dev/null) \
+    || { error="could not reach Matara for a GitHub credential"; return 1; }
+  status=${meta##* }
+  type=${meta% *}
+  case $status in
+    200)
+      # token, expiry as epoch seconds (UTC, fractions dropped), then the bot e-mail
+      fields=$(jq -r '[(.token | strings),
+                       (.expires_at | strings | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601 | tostring),
+                       (.commit_email | strings)]
+                      | if length == 3 then .[] else empty end' "$body" 2>/dev/null) || fields=
+      { IFS= read -r token && IFS= read -r expires && IFS= read -r email; } <<EOF2 || { error="invalid Matara credential response"; return 1; }
+$fields
+EOF2
+      case $token in ''|*[!A-Za-z0-9_.~+/=-]*) error="invalid GitHub token in credential response"; return 1 ;; esac
+      case $expires in ''|*[!0-9]*) error="invalid GitHub token expiry"; return 1 ;; esac
+      bot_login "$email" || { error="invalid GitHub bot email"; return 1; }
+      ;;
+    401) error="Matara rejected the Work Item bearer (HTTP 401)"; return 2 ;;
+    409)
+      if jq -e '.errors.detail | IN("The Work Item ended. No request was sent.", "The Work Item ended after dispatch. The call may have run.")' \
+        "$body" >/dev/null 2>&1; then
+        error="the Matara Work Item ended"; return 2
+      fi
+      ;;
+  esac
+  if [ "$status" != 200 ]; then
+    # Matara relays the Extension's media type. Only its own refusals are shown.
+    if { [ "$status" = 400 ] || [ "$status" = 409 ]; } && [ "$type" = "$CONTENT_TYPE" ]; then
+      reason=$(cat "$body")
+      case $reason in
+        *[[:cntrl:]]*) ;;
+        *[![:space:]]*) error=$reason; return 1 ;;
+      esac
+    fi
+    error="credential request failed (HTTP $status). Check the Extension connection and Station grant"
+    return 1
+  fi
+}
+
+# Sets login (for example my-app[bot]) from 12345+my-app[bot]@users.noreply.github.com.
+bot_login() {
+  rest=${1%@users.noreply.github.com}
+  [ "$rest" != "$1" ] || return 1
+  login=${rest#*+}
+  slug=${login%"[bot]"}
+  id=${rest%%+*}
+  [ "$login" != "$rest" ] && [ "$slug" != "$login" ] || return 1
+  case $id in ''|*[!0-9]*) return 1 ;; esac
+  case $slug in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+}
+
+# Replaces gh's login file in one step. Fails if the token has already expired.
+install_login() {
+  [ "$expires" -gt "$(date +%s)" ] || { error="GitHub token already expired"; return 1; }
+  if printf '%s:\n    user: "%s"\n    oauth_token: "%s"\n    git_protocol: https\n' \
+    "$HOST" "$login" "$token" >"$dir/hosts.yml.new" && mv -f "$dir/hosts.yml.new" "$dir/hosts.yml"; then
+    return 0
+  fi
+  error="could not install the private gh login"
+  return 1
+}
+
+# The renewal worker: ask again 15 minutes before expiry, retry every 10 seconds,
+# keep the last good login on failure, stop when Matara rejects the bearer.
+renew() {
+  expiry=$1
+  attempt=$((expiry - 900))
+  installed=1
+  while :; do
+    now=$(date +%s)
+    if [ "$installed" = 1 ] && [ "$now" -ge "$expiry" ]; then
+      rm -f "$dir/hosts.yml" && installed=0
+    fi
+    if [ "$now" -ge "$attempt" ]; then
+      rc=0
+      mint || rc=$?
+      [ "$rc" != 2 ] || return 0
+      if [ "$rc" = 0 ] && [ "$expires" -gt "$expiry" ] && install_login; then
+        expiry=$expires
+        installed=1
+        attempt=$((expiry - 900))
+        [ "$attempt" -gt "$(date +%s)" ] && continue
+      fi
+      attempt=$(($(date +%s) + 10))
+    fi
+    sleep 5
+  done
+}
+
+if [ -z "$name" ]; then
+  for var in MATARA_FLOOR_NAME MATARA_REVISION MATARA_STATION_NAME; do need "$var"; done
+  slug=$(printf '%s' "$MATARA_FLOOR_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9' '-' | LC_ALL=C sed 's/^-*//; s/-*$//')
+  name="${slug:-floor}-r$MATARA_REVISION-$MATARA_STATION_NAME"
+fi
+case $name in *[![:space:]]*) ;; *) die "invalid Git commit name" ;; esac
+case $name$dir in *[[:cntrl:]]*) die "invalid Git commit name or home directory" ;; esac
+
+mkdir -p "$dir" || die "could not create the private gh config directory"
+chmod 700 "$dir" || die "could not make the gh config directory private"
+[ -d "$dir" ] && [ ! -L "$dir" ] || die "gh config directory must be a private directory with mode 0700"
+
+# A second run (for example --commit-name after the default) must not start a second worker.
+worker=
+[ -f "$dir/renew.pid" ] && kill -0 "$(cat "$dir/renew.pid")" 2>/dev/null && worker=running
+if [ -z "$worker" ]; then
+  rc=0
+  mint || rc=$?
+  [ "$rc" = 0 ] || die "$error"
+  install_login || die "$error"
+  printf '%s' "$email" >"$dir/commit-email"
+else
+  email=$(cat "$dir/commit-email")
+fi
+
+export GH_CONFIG_DIR="$dir" GH_HOST="$HOST" GH_PROMPT_DISABLED=1
+gh auth setup-git --hostname "$HOST" >/dev/null 2>&1 \
+  || die "could not configure stock gh as the Git HTTPS credential helper"
+git config --global -- user.name "$name" || die "could not configure the Git commit identity"
+git config --global -- user.email "$email" || die "could not configure the Git commit identity"
+
+# The harness reads this file: one literal NAME=value per line.
+cat >>"$MATARA_ENV_FILE" <<EOF2 || die "could not export credentials configuration and Git identity to the harness"
+GH_CONFIG_DIR=$dir
+GH_HOST=$HOST
+GH_TOKEN=
+GITHUB_TOKEN=
+GIT_AUTHOR_NAME=$name
+GIT_COMMITTER_NAME=$name
+GIT_AUTHOR_EMAIL=$email
+GIT_COMMITTER_EMAIL=$email
+EOF2
+
+if [ -z "$worker" ]; then
+  # Detached from our output, but still in the runner's process group, so it ends with the Work Item.
+  renew "$expires" >/dev/null 2>&1 </dev/null &
+  echo $! >"$dir/renew.pid"
+fi

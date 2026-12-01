@@ -74,7 +74,7 @@ Installation tokens are subject to GitHub repository rules and organization poli
 
 ## Load a Floor with Station setup
 
-This setup uses a Docker container per Work Item. Extend the matching Debian-based runner image, which supplies Git, curl and trusted CA certificates. The Station image installs stock GitHub CLI as `/usr/bin/gh` and copies the compiled setup and renewal executable from the Extension image. Set `RUNNER_IMAGE` to the tag or digest of a runner image with `MATARA_REVISION` support first.
+This setup uses a Docker container per Work Item. Extend the matching runner image. The Station image needs `gh` (stock GitHub CLI, from your package manager or GitHub's releases), `git`, `curl` and `jq`, plus trusted CA certificates; any Linux image that has them works, whatever its distribution or CPU type. The setup command `github-station-login` is a short POSIX shell script that you can read from top to bottom; the Extension image carries it at `/usr/local/bin/github-station-login` and the Station image copies it from there. Set `RUNNER_IMAGE` to the tag or digest of a runner image with `MATARA_REVISION` support first.
 
 ```sh
 docker build --build-arg RUNNER_IMAGE="${RUNNER_IMAGE:?Set RUNNER_IMAGE to the matching matarunner image}" \
@@ -83,7 +83,7 @@ ARG RUNNER_IMAGE
 FROM ${RUNNER_IMAGE}
 USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gh \
+ && apt-get install -y --no-install-recommends gh git curl jq ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/arig-si/matara-ext-github:latest /usr/local/bin/github-station-login /usr/local/bin/github-station-login
 USER 1000:1000
@@ -91,7 +91,7 @@ DOCKERFILE
 mkdir -p floors/github
 ```
 
-If testing a locally built Extension image, use its tag as the `COPY --from` source as well as for the service image override. Use a Station image built for the same platform as its Extension image source.
+If testing a locally built Extension image, use its tag as the `COPY --from` source as well as for the service image override.
 
 Save the entire block as `floors/github/floor.yaml`. Replace `YOUR-OWNER/YOUR-REPO` with the exact repository selected during installation.
 
@@ -153,7 +153,7 @@ Submit the brief from the Owner's terminal. Review the returned command outcomes
 matara wo create github-smoke.md --floor 'GitHub Example' --budget 5
 ```
 
-In the Station, `command -v gh` should resolve to `/usr/bin/gh`. Setup installs the first credential before launching the harness, selects HTTPS for GitHub.com and configures Git with stock `gh auth setup-git`. Keep runner `GIT_CONFIG_PARAMETERS` so Matara repository credentials still work. Repository or command-line credential overrides can take precedence. Use HTTPS remotes on GitHub.com.
+In the Station, `command -v gh` should find the stock `gh`. Setup installs the first credential before launching the harness, selects HTTPS for GitHub.com and configures Git with stock `gh auth setup-git`. Keep runner `GIT_CONFIG_PARAMETERS` so Matara repository credentials still work. Repository or command-line credential overrides can take precedence. Use HTTPS remotes on GitHub.com.
 
 ## Credential renewal and attribution
 
@@ -167,7 +167,7 @@ The Station makes an empty `POST $MATARA_URL/work_items/$MATARA_WORK_ITEM_ID/ext
 }
 ```
 
-The helper atomically installs `hosts.yml` with mode `0600` in a private mode-`0700` directory under `$HOME/.matara-github` for the Work Item and run. Setup exports `GH_CONFIG_DIR` and `GH_HOST` to the harness and clears `GH_TOKEN` and `GITHUB_TOKEN` so stock `gh` and Git's configured credential helper read the login file. Keep the directory private and avoid logging credential output.
+The script atomically installs `hosts.yml` with mode `0600` in a private mode-`0700` directory under `$HOME/.matara-github` for the Work Item and run. Setup exports `GH_CONFIG_DIR` and `GH_HOST` to the harness and clears `GH_TOKEN` and `GITHUB_TOKEN` so stock `gh` and Git's configured credential helper read the login file. Keep the directory private and avoid logging credential output.
 
 GitHub installation tokens last up to one hour. A single background worker per run requests a replacement about 15 minutes before `expires_at`. It checks that the replacement extends the expiry, atomically replaces the login, and retries temporary failures while retaining the last valid credential. The Extension can reuse a token for the same grant only while more than 30 minutes remain. The worker stops when the container stops or when Matara definitively rejects the Work Item bearer or reports that the item ended. Docker container removal is the cleanup boundary. Tokens already issued can remain usable until GitHub expires or revokes them.
 
