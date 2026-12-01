@@ -156,7 +156,9 @@ case $name$dir in *[[:cntrl:]]*) die "invalid Git commit name or home directory"
 
 mkdir -p "$dir" || die "could not create the private gh config directory"
 chmod 700 "$dir" || die "could not make the gh config directory private"
-[ -d "$dir" ] && [ ! -L "$dir" ] || die "gh config directory must be a private directory with mode 0700"
+if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+  die "gh config directory must be a private directory with mode 0700"
+fi
 
 # A second run (for example --commit-name after the default) must not start a second worker.
 worker=
