@@ -36,7 +36,7 @@ credential() { # n token seconds-until-expiry
 run() { # extra arguments for the script
   : >"$root/env"
   env -i HOME="$root/home" PATH="$root/bin:$PATH" MATARA_ENV_FILE="$root/env" MATARA_URL=http://matara.test \
-    MATARA_WORK_ITEM_ID=${ITEM:-wi_01m9d8yps2fzcsq7rjq5gvq6hb} MATARA_RUN=9 MATARA_TOKEN=fixture-bearer MATARA_FLOOR_NAME=' GitHub Example! ' \
+    MATARA_WORK_ITEM_ID="${ITEM:-wi_01m9d8yps2fzcsq7rjq5gvq6hb}" MATARA_RUN=9 MATARA_TOKEN=fixture-bearer MATARA_FLOOR_NAME=' GitHub Example! ' \
     MATARA_REVISION=7 MATARA_STATION_NAME=build GIT_CONFIG_NOSYSTEM=1 sh "$script" "$@" >"$root/out" 2>"$root/err" </dev/null
 }
 value() { sed -n "s/^$1=//p" "$root/env"; }
