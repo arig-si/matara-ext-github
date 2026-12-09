@@ -36,7 +36,7 @@ credential() { # n token seconds-until-expiry
 run() { # extra arguments for the script
   : >"$root/env"
   env -i HOME="$root/home" PATH="$root/bin:$PATH" MATARA_ENV_FILE="$root/env" MATARA_URL=http://matara.test \
-    MATARA_WORK_ITEM_ID=test-item MATARA_RUN=9 MATARA_TOKEN=fixture-bearer MATARA_FLOOR_NAME=' GitHub Example! ' \
+    MATARA_WORK_ITEM_ID="${ITEM:-wi_01m9d8yps2fzcsq7rjq5gvq6hb}" MATARA_RUN=9 MATARA_TOKEN=fixture-bearer MATARA_FLOOR_NAME=' GitHub Example! ' \
     MATARA_REVISION=7 MATARA_STATION_NAME=build GIT_CONFIG_NOSYSTEM=1 sh "$script" "$@" >"$root/out" 2>"$root/err" </dev/null
 }
 value() { sed -n "s/^$1=//p" "$root/env"; }
@@ -79,7 +79,7 @@ while IFS='|' read -r status type reason; do
        if grep -q "$reason" "$root/err" "$root/out"; then fail "body leaked"; fi ;;
   esac
   [ ! -s "$root/env" ] || fail "exports written after failure"
-  if [ -e "$root/home/.matara-github/test-item/9/hosts.yml" ]; then fail "login written after failure"; fi
+  if [ -e "$root/home/.matara-github/wi_01m9d8yps2fzcsq7rjq5gvq6hb/9/hosts.yml" ]; then fail "login written after failure"; fi
 done <<EOF2
 409|text/vnd.matara.github-station-refusal; charset=utf-8|Install the GitHub App and give it access to Outside/Project.
 400|text/vnd.matara.github-station-refusal; charset=utf-8|The Matara Station data header is missing or invalid.
@@ -103,5 +103,10 @@ done
 i=0
 while kill -0 "$pid" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 60 ] || fail "worker kept running after 401"; sleep 1
+done
+# 3. Only characters that are safe in the request URL and the login path are accepted.
+for bad in ../../../../etc 'wi_01m9d8yps2fzcsq7rjq5gv/..' 'wi_01m9d8yps2fzcsq7rjq5gvq6h?' 'wi_01m9d8yps2fzcsq7rjq5gvq6h b' 'wi_01m9d8yps2fzcsq7rjq5gvq6h.b'; do
+  ITEM=$bad run && fail "accepted Work Item id $bad"
+  grep -q 'invalid Matara Work Item or run' "$root/err" || fail "no refusal for $bad"
 done
 echo "all tests passed"
