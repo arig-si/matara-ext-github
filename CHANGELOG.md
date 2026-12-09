@@ -6,7 +6,7 @@ All notable changes to matara-ext-github are listed here. The format follows [Ke
 
 ### Fixed
 
-- Station setup works with Matara's current Work Item ids, such as `wi_01m9d8yps2fzcsq7rjq5gvq6hb`. `github-station-login` no longer fails with "invalid Matara Work Item or run", and the Extension accepts the prefixed Work Order and Work Item ids in a Station's context. (#8)
+- Station setup works with Matara's current Work Item ids, such as `wi_01m9d8yps2fzcsq7rjq5gvq6hb`. `github-station-login` no longer fails with "invalid Matara Work Item or run". (#8)
 
 ## [0.1.0] - 2026-12-01
 

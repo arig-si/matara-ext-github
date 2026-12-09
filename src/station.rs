@@ -44,61 +44,14 @@ struct Context {
     _station_name: String,
 }
 
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-struct WorkId([u8; WorkId::LENGTH]);
-
-impl WorkId {
-    const LENGTH: usize = 29;
-
-    fn parse(prefix: &str, value: &str) -> Option<Self> {
-        let suffix = value.strip_prefix(prefix)?.strip_prefix('_')?;
-        let suffix = suffix.as_bytes();
-        let valid = suffix.len() == 26
-            && matches!(suffix[0], b'0'..=b'7')
-            && suffix[1..].iter().all(|byte| {
-                matches!(byte, b'0'..=b'9' | b'a'..=b'h' | b'j' | b'k' | b'm' | b'n' | b'p'..=b't' | b'v'..=b'z')
-            });
-        valid.then(|| {
-            let mut id = [0; Self::LENGTH];
-            id.copy_from_slice(value.as_bytes());
-            Self(id)
-        })
-    }
-}
-
-impl std::fmt::Display for WorkId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(std::str::from_utf8(&self.0).unwrap_or_default())
-    }
-}
-
-fn work_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-    prefix: &str,
-) -> Result<WorkId, D::Error> {
-    let value = String::deserialize(deserializer)?;
-    WorkId::parse(prefix, &value)
-        .ok_or_else(|| serde::de::Error::custom(format!("invalid {prefix} id")))
-}
-
-fn work_order_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<WorkId, D::Error> {
-    work_id(deserializer, "wo")
-}
-
-fn work_item_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<WorkId, D::Error> {
-    work_id(deserializer, "wi")
-}
-
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 struct RunIdentity {
     floor_id: Uuid,
     revision_id: Uuid,
     revision_number: NonZeroU64,
     station_id: Uuid,
-    #[serde(deserialize_with = "work_order_id")]
-    work_order_id: WorkId,
-    #[serde(deserialize_with = "work_item_id")]
-    work_item_id: WorkId,
+    work_order_id: Uuid,
+    work_item_id: Uuid,
     run: u64,
 }
 

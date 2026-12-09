@@ -40,8 +40,7 @@ fn context() -> String {
 fn context_json() -> Value {
     let id = "fb379c4d-4bde-4ef1-ad2c-cfaaba42c253";
     json!({
-        "floor_id": id, "revision_id": id, "station_id": id,
-        "work_order_id": "wo_01m9d8yps2fzcsq7rjq5gvq6hb", "work_item_id": "wi_01m9d8yps2fzcsq7rjq5gvq6hb",
+        "floor_id": id, "revision_id": id, "station_id": id, "work_order_id": id, "work_item_id": id,
         "floor_name": "Delivery", "station_name": "build", "run": 7, "revision_number": 4
     })
 }
@@ -127,37 +126,6 @@ async fn station_requires_strict_context_and_declaration_objects() {
             .headers_mut()
             .insert("x-matara-context", invalid.parse().unwrap());
         send(&app, request, StatusCode::BAD_REQUEST).await;
-    }
-    for (field, own, other) in [
-        (
-            "work_order_id",
-            "wo_01m9d8yps2fzcsq7rjq5gvq6hb",
-            "wi_01m9d8yps2fzcsq7rjq5gvq6hb",
-        ),
-        (
-            "work_item_id",
-            "wi_01m9d8yps2fzcsq7rjq5gvq6hb",
-            "wo_01m9d8yps2fzcsq7rjq5gvq6hb",
-        ),
-    ] {
-        for invalid in [
-            json!(other),
-            json!("fb379c4d-4bde-4ef1-ad2c-cfaaba42c253"),
-            json!(own.replace("_0", "_8")),
-            json!(&own[..28]),
-            json!(format!("{own}b")),
-            json!(own.replace("hb", "hu")),
-            json!(own.replace("gvq6hb", "gv/../")),
-            json!(7),
-        ] {
-            let mut data = context_json();
-            data[field] = invalid;
-            let mut request = token("/token", Body::empty());
-            request
-                .headers_mut()
-                .insert("x-matara-context", encode(data).parse().unwrap());
-            send(&app, request, StatusCode::BAD_REQUEST).await;
-        }
     }
     for invalid in [
         json!([["owner/name"], {"contents": "read"}]),
@@ -327,7 +295,7 @@ async fn station_returns_and_logs_only_the_safe_refusal_reason() {
         .collect();
     assert_eq!(refusals.len(), 1);
     assert!(refusals[0].contains(reason));
-    assert!(refusals[0].contains("work_item_id=wi_01m9d8yps2fzcsq7rjq5gvq6hb"));
+    assert!(refusals[0].contains("work_item_id=fb379c4d-4bde-4ef1-ad2c-cfaaba42c253"));
     assert!(refusals[0].contains("run=7"));
     assert!(!refusals[0].contains("permissions="));
     for excluded in [STATION_KEY, OWNER_KEY, "fixture-token", &declaration] {
