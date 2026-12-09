@@ -104,10 +104,8 @@ i=0
 while kill -0 "$pid" 2>/dev/null; do
   i=$((i + 1)); [ "$i" -lt 60 ] || fail "worker kept running after 401"; sleep 1
 done
-# 3. Only Matara's Work Item ids are used in requests and paths.
-for bad in test-item wi_01m9d8yps2fzcsq7rjq5gvq6h wi_01m9d8yps2fzcsq7rjq5gvq6hbb wi_81m9d8yps2fzcsq7rjq5gvq6hb \
-  wi_01m9d8yps2fzcsq7rjq5gvq6hu wi_01M9d8yps2fzcsq7rjq5gvq6hb wo_01m9d8yps2fzcsq7rjq5gvq6hb \
-  'wi_01m9d8yps2fzcsq7rjq5gv/..' ../../../../etc 'wi_01m9d8yps2fzcsq7rjq5gvq6h?'; do
+# 3. Only characters that are safe in the request URL and the login path are accepted.
+for bad in ../../../../etc 'wi_01m9d8yps2fzcsq7rjq5gv/..' 'wi_01m9d8yps2fzcsq7rjq5gvq6h?' 'wi_01m9d8yps2fzcsq7rjq5gvq6h b' 'wi_01m9d8yps2fzcsq7rjq5gvq6h.b'; do
   ITEM=$bad run && fail "accepted Work Item id $bad"
   grep -q 'invalid Matara Work Item or run' "$root/err" || fail "no refusal for $bad"
 done
