@@ -11,7 +11,7 @@ use uuid::Uuid;
 fn context_json() -> serde_json::Value {
     json!({
         "floor_id": Uuid::nil(), "revision_id": Uuid::nil(), "station_id": Uuid::nil(),
-        "work_order_id": Uuid::nil(), "work_item_id": Uuid::nil(),
+        "work_order_id": "wo_00000000000000000000000000", "work_item_id": "wi_00000000000000000000000000",
         "floor_name": "Delivery", "station_name": "build", "run": 7, "revision_number": 4
     })
 }
@@ -74,8 +74,8 @@ fn cache_key_isolates_every_identity_and_exact_grant() {
         ("revision_id", json!(Uuid::from_u128(1))),
         ("revision_number", json!(5)),
         ("station_id", json!(Uuid::from_u128(1))),
-        ("work_order_id", json!(Uuid::from_u128(1))),
-        ("work_item_id", json!(Uuid::from_u128(1))),
+        ("work_order_id", json!("wo_00000000000000000000000001")),
+        ("work_item_id", json!("wi_00000000000000000000000001")),
         ("run", json!(8)),
     ] {
         let mut context = context_json();

@@ -29,7 +29,9 @@ case $# in
 esac
 
 for var in MATARA_URL MATARA_TOKEN MATARA_WORK_ITEM_ID MATARA_RUN MATARA_ENV_FILE HOME; do need "$var"; done
-case $MATARA_WORK_ITEM_ID in *[!A-Za-z0-9-]*) die "invalid Matara Work Item or run" ;; esac
+case $MATARA_WORK_ITEM_ID in wi_[0-7]*) ;; *) die "invalid Matara Work Item or run" ;; esac
+case ${#MATARA_WORK_ITEM_ID} in 29) ;; *) die "invalid Matara Work Item or run" ;; esac
+case ${MATARA_WORK_ITEM_ID#wi_} in *[!0-9abcdefghjkmnpqrstvwxyz]*) die "invalid Matara Work Item or run" ;; esac
 case $MATARA_RUN in *[!0-9]*) die "invalid Matara Work Item or run" ;; esac
 case $HOME in /*) ;; *) die "HOME must be an absolute path" ;; esac
 
