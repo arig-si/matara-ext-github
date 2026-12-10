@@ -6,7 +6,7 @@ All notable changes to matara-ext-github are listed here. The format follows [Ke
 
 ### Changed
 
-- Say user instead of person in CONTRIBUTING, following Matara's rename.
+- Say user instead of person in CONTRIBUTING, following Matara's rename (#9)
 
 ### Fixed
 
