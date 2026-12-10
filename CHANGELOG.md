@@ -4,6 +4,10 @@ All notable changes to matara-ext-github are listed here. The format follows [Ke
 
 ## [Unreleased]
 
+### Changed
+
+- Say user instead of person in CONTRIBUTING, following Matara's rename.
+
 ### Fixed
 
 - Station setup works with Matara's current Work Item ids, such as `wi_01m9d8yps2fzcsq7rjq5gvq6hb`. `github-station-login` no longer fails with "invalid Matara Work Item or run". (#8)
