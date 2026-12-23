@@ -3,6 +3,7 @@ mod github;
 mod grant;
 mod owner;
 mod storage;
+mod timers;
 mod workbench;
 
 use std::{env, sync::Arc};
@@ -34,6 +35,7 @@ struct Service {
     secure: bool,
     cookie: String,
     sessions: Mutex<Sessions>,
+    timers: timers::Timers,
 }
 
 type State = Arc<Service>;
@@ -75,6 +77,7 @@ impl Service {
             secure: url.scheme() == "https",
             cookie,
             sessions: Mutex::new(Sessions::default()),
+            timers: timers::Timers::default(),
         })
     }
 }

@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs,
     io::{self, Write},
@@ -80,24 +81,25 @@ async fn fake_github() -> String {
     format!("http://{}", serve(router).await)
 }
 
-fn log() -> Log {
-    static LOG: LazyLock<Log> = LazyLock::new(|| {
-        let log = Log::default();
-        let writer = log.clone();
+fn capture_log() {
+    static SUBSCRIBER: LazyLock<()> = LazyLock::new(|| {
         tracing::subscriber::set_global_default(
             tracing_subscriber::fmt()
                 .with_ansi(false)
-                .with_writer(move || writer.clone())
+                .with_writer(|| Log)
                 .finish(),
         )
         .unwrap();
-        log
     });
-    LOG.clone()
+    LazyLock::force(&SUBSCRIBER);
+}
+
+fn logged() -> String {
+    LOG.with_borrow(|log| String::from_utf8(log.clone()).unwrap())
 }
 
 async fn extension() -> (TempDir, String) {
-    log();
+    capture_log();
     let data = tempfile::tempdir().unwrap();
     let mut state = Service::new(
         EXTENSION_KEY.to_owned(),
@@ -130,6 +132,7 @@ async fn dial(url: &str, key: &str) -> Result<WebSocketStream<MaybeTlsStream<Tcp
 struct Workbench {
     home: TempDir,
     path: PathBuf,
+    pins: Option<String>,
 }
 
 impl Workbench {
@@ -144,6 +147,8 @@ impl Workbench {
             "rm",
             "mkdir",
             "mv",
+            "cp",
+            "gzip",
             "tar",
             "sha256sum",
             "cat",
@@ -161,7 +166,11 @@ impl Workbench {
             fs::write(&tool, format!("#!/bin/sh\n{script}\n")).unwrap();
             fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Self { home, path }
+        Self {
+            home,
+            path,
+            pins: None,
+        }
     }
 
     fn usual() -> Self {
@@ -188,10 +197,15 @@ impl Workbench {
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin
-            .write_all(params["stdin"].as_str().unwrap().as_bytes())
-            .await
-            .unwrap();
+        let mut script = params["stdin"].as_str().unwrap().to_owned();
+        if let Some(pin) = &self.pins {
+            for pinned in script.clone().split_whitespace() {
+                if let Some(sum) = pinned.strip_prefix("sum=") {
+                    script = script.replace(sum, pin);
+                }
+            }
+        }
+        stdin.write_all(script.as_bytes()).await.unwrap();
         drop(stdin);
         let output = child.wait_with_output().await.unwrap();
         json!({
@@ -303,12 +317,15 @@ fn grant() -> Value {
     json!({"repositories": ["arig-si/matara"], "permissions": {"contents": "write"}})
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Log;
 
 impl Write for Log {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        Write::write(&mut *self.0.lock().unwrap(), bytes)
+        LOG.with_borrow_mut(|log| Write::write(log, bytes))
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -339,7 +356,7 @@ async fn another_protocol_version_and_unknown_methods_are_refused() {
         .call("initialize", json!({"protocolVersion": 2}))
         .await;
     assert_eq!(answer["error"]["code"], -32000);
-    assert_eq!(matara.receive().await, json!({"close": 4001}));
+    assert_eq!(matara.receive().await, json!({"close": 1000}));
 }
 
 #[tokio::test]
@@ -396,7 +413,9 @@ async fn a_workbench_is_set_up_renewed_and_forgotten_when_gone() {
     assert_eq!(matara.workbench.read("commands").lines().count(), 3);
 
     matara.gone = true;
-    let answer = matara.call("timer/fired", fired).await;
+    let mut next = fired;
+    next["timerId"] = json!("tmr_2");
+    let answer = matara.call("timer/fired", next).await;
     assert_eq!(answer["result"], json!({}));
     assert_eq!(matara.requests("timer/create").len(), 2);
 
@@ -404,7 +423,7 @@ async fn a_workbench_is_set_up_renewed_and_forgotten_when_gone() {
         assert_eq!(params["command"], json!(["sh", "-s"]));
         assert!(!params["stdin"].as_str().unwrap().contains("ghs_secret"));
     }
-    let log = String::from_utf8(log().0.lock().unwrap().clone()).unwrap();
+    let log = logged();
     assert!(log.contains("flr_01h455vb4pex5vsknk084sn02q"), "{log}");
     assert!(!log.contains("ghs_secret"), "{log}");
 }
@@ -433,6 +452,14 @@ async fn failures_are_errors_a_person_can_act_on() {
             .starts_with("The Station's configuration must have")
     );
 
+    matara.gone = true;
+    let answer = matara.prepare(grant()).await;
+    assert_eq!(
+        answer["error"],
+        json!({"code": -32603, "message": "workbench/exec failed: Unknown Workbench"})
+    );
+    matara.gone = false;
+
     matara.workbench = Workbench::new(&[("curl", "exit 1")]);
     let answer = matara.prepare(grant()).await;
     assert!(
@@ -443,14 +470,97 @@ async fn failures_are_errors_a_person_can_act_on() {
     );
 }
 
+fn downloading_workbench() -> Workbench {
+    let download =
+        "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && cp \"$HOME/release.tar.gz\" \"$2\"; shift; done";
+    let workbench = Workbench::new(&[("git", "exit 0"), ("curl", download)]);
+    let release = tempfile::tempdir().unwrap();
+    for arch in ["amd64", "arm64"] {
+        let bin = release.path().join(format!("gh_2.108.0_linux_{arch}/bin"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(
+            bin.join("gh"),
+            "#!/bin/sh\necho \"gh $*\" >>\"$HOME/commands\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let packed = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(workbench.home.path().join("release.tar.gz"))
+        .arg("-C")
+        .arg(release.path())
+        .args(["gh_2.108.0_linux_amd64", "gh_2.108.0_linux_arm64"])
+        .status()
+        .unwrap();
+    assert!(packed.success());
+    workbench
+}
+
+#[tokio::test]
+async fn gh_is_installed_when_the_checksum_matches() {
+    let (_data, url) = extension().await;
+    let mut workbench = downloading_workbench();
+    let sum = std::process::Command::new(workbench.path.join("sha256sum"))
+        .arg(workbench.home.path().join("release.tar.gz"))
+        .output()
+        .unwrap();
+    let sum = String::from_utf8(sum.stdout).unwrap();
+    workbench.pins = Some(sum.split_whitespace().next().unwrap().to_owned());
+    let mut matara = Matara::connect(&url, workbench).await;
+    let answer = matara.prepare(grant()).await;
+    assert_eq!(answer["result"], json!({}), "{answer}");
+    assert!(
+        matara
+            .workbench
+            .read("commands")
+            .contains("gh auth setup-git")
+    );
+}
+
 #[tokio::test]
 async fn gh_with_a_wrong_checksum_is_not_installed() {
     let (_data, url) = extension().await;
-    let download = "while [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo junk >\"$2\"; shift; done";
-    let workbench = Workbench::new(&[("git", "exit 0"), ("curl", download)]);
-    let mut matara = Matara::connect(&url, workbench).await;
+    let mut matara = Matara::connect(&url, downloading_workbench()).await;
     let answer = matara.prepare(grant()).await;
     let message = answer["error"]["message"].as_str().unwrap();
     assert!(message.contains("checksum"), "{message}");
     assert!(!matara.workbench.home.path().join(".local/bin/gh").exists());
+}
+
+#[tokio::test]
+async fn a_missing_sha256sum_is_named() {
+    let (_data, url) = extension().await;
+    let workbench = Workbench::new(&[("git", "exit 0"), ("curl", "exit 1")]);
+    fs::remove_file(workbench.path.join("sha256sum")).unwrap();
+    let mut matara = Matara::connect(&url, workbench).await;
+    let answer = matara.prepare(grant()).await;
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("sha256sum is not in"), "{message}");
+}
+
+#[tokio::test]
+async fn a_timer_delivered_again_is_handled_once() {
+    let (_data, url) = extension().await;
+    let mut matara = Matara::connect(&url, Workbench::usual()).await;
+    let fired = json!({
+        "timerId": "tmr_1",
+        "payload": {"workbenchId": WORKBENCH, "configuration": grant()}
+    });
+    for _ in 0..2 {
+        let answer = matara.call("timer/fired", fired.clone()).await;
+        assert_eq!(answer["result"], json!({}));
+    }
+    assert_eq!(matara.requests("workbench/exec").len(), 1);
+    assert_eq!(matara.requests("timer/create").len(), 1);
+}
+
+#[tokio::test]
+async fn unreadable_params_are_invalid() {
+    let (_data, url) = extension().await;
+    let mut matara = Matara::connect(&url, Workbench::usual()).await;
+    for method in ["workbench/prepare", "timer/fired"] {
+        let answer = matara.call(method, json!({})).await;
+        assert_eq!(answer["error"]["code"], -32602);
+    }
 }

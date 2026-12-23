@@ -29,6 +29,9 @@ case $(uname -m) in
   *) die "gh cannot be installed on a $(uname -m) Workbench. Use an image that has gh." ;;
 esac
 
+command -v sha256sum >/dev/null 2>&1 \
+  || die "sha256sum is not in the Workbench image, so gh cannot be checked and was not installed. Use an image that has sha256sum or gh."
+
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 name="gh_${version}_linux_$arch"
@@ -36,7 +39,7 @@ name="gh_${version}_linux_$arch"
 curl -fsSL --retry 2 -o "$dir/gh.tar.gz" \
   "https://github.com/cli/cli/releases/download/v$version/$name.tar.gz" \
   || die "Could not download gh $version from github.com. Check the Workbench's network, or use an image that has gh."
-printf '%s  %s\n' "$sum" "$dir/gh.tar.gz" | sha256sum -c >/dev/null 2>&1 \
+printf '%s  %s\n' "$sum" "$dir/gh.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
   || die "The checksum of the downloaded gh $version does not match. It was not installed."
 tar -xzf "$dir/gh.tar.gz" -C "$dir" || die "Could not unpack gh $version."
 mkdir -p "$HOME/.local/bin"

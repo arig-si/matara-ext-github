@@ -17,6 +17,8 @@ const GIT: &str = include_str!("workbench/git.sh");
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const ANSWER_MARGIN: Duration = Duration::from_secs(30);
+const TIMER_TIMEOUT: Duration = Duration::from_secs(30);
 const RENEW_AFTER: Duration = Duration::from_secs(50 * 60);
 const ERROR_LINES: usize = 5;
 const ERROR_CHARACTERS: usize = 1000;
@@ -45,7 +47,9 @@ struct Revision {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fired {
+    timer_id: String,
     payload: Payload,
 }
 
@@ -69,7 +73,7 @@ pub(crate) async fn prepare(
     params: Value,
 ) -> Result<Value, RpcError> {
     let request: Prepare = serde_json::from_value(params)
-        .map_err(|_| RpcError::internal("Matara sent an unreadable workbench/prepare."))?;
+        .map_err(|_| RpcError::invalid_params("Matara sent an unreadable workbench/prepare."))?;
     if request
         .configuration
         .as_object()
@@ -77,9 +81,10 @@ pub(crate) async fn prepare(
     {
         return Ok(json!({}));
     }
-    set_up(state, matara, request).await.inspect_err(
-        |error| tracing::warn!(reason = %error.message, "Could not prepare the Workbench"),
-    )
+    set_up(state, matara, request).await.map_err(|error| {
+        tracing::warn!(reason = %error.message, "Could not prepare the Workbench");
+        RpcError::internal(error.message)
+    })
 }
 
 async fn set_up(state: &State, matara: &Matara, request: Prepare) -> Result<Value, RpcError> {
@@ -146,9 +151,14 @@ pub(crate) async fn renew(
     params: Value,
 ) -> Result<Value, RpcError> {
     let fired: Fired = serde_json::from_value(params)
-        .map_err(|_| RpcError::internal("Matara sent an unreadable timer/fired."))?;
+        .map_err(|_| RpcError::invalid_params("Matara sent an unreadable timer/fired."))?;
     let workbench_id = fired.payload.workbench_id.clone();
-    match refresh(state, matara, fired.payload).await {
+    let handled = state.timers.handled(&fired.timer_id);
+    let mut handled = handled.lock().await;
+    if *handled {
+        return Ok(json!({}));
+    }
+    let renewed = match refresh(state, matara, fired.payload).await {
         Ok(()) => {
             tracing::info!(%workbench_id, "Renewed the GitHub token");
             Ok(json!({}))
@@ -161,7 +171,9 @@ pub(crate) async fn renew(
             tracing::warn!(%workbench_id, reason = %error.message, "Could not renew the GitHub token");
             Err(error)
         }
-    }
+    };
+    *handled = renewed.is_ok();
+    renewed
 }
 
 async fn refresh(state: &State, matara: &Matara, payload: Payload) -> Result<(), RpcError> {
@@ -213,9 +225,10 @@ async fn exec(
                 "env": env,
                 "timeoutMs": timeout.as_millis() as u64,
             }),
+            timeout + ANSWER_MARGIN,
         )
         .await
-        .map_err(|error| refused("workbench/exec", error))?;
+        .map_err(|error| failed("workbench/exec", error))?;
     serde_json::from_value(reply)
         .map_err(|_| RpcError::internal("Matara sent an unreadable workbench/exec result."))
 }
@@ -231,16 +244,20 @@ async fn create_timer(
         .and_then(|at| at.format(&Rfc3339).ok())
         .ok_or_else(|| RpcError::internal("Could not work out when to renew the GitHub token."))?;
     matara
-        .request("timer/create", json!({"at": at, "payload": payload}))
+        .request(
+            "timer/create",
+            json!({"at": at, "payload": payload}),
+            TIMER_TIMEOUT,
+        )
         .await
-        .map_err(|error| refused("timer/create", error))?;
+        .map_err(|error| failed("timer/create", error))?;
     Ok(())
 }
 
-fn refused(method: &str, error: RpcError) -> RpcError {
+fn failed(method: &str, error: RpcError) -> RpcError {
     RpcError {
         code: error.code,
-        message: format!("Matara refused {method}: {}", error.message),
+        message: format!("{method} failed: {}", error.message),
     }
 }
 

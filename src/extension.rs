@@ -35,7 +35,7 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
 pub(crate) const INTERNAL_ERROR: i64 = -32603;
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32000;
 pub(crate) const UNKNOWN_WORKBENCH: i64 = -32004;
@@ -43,7 +43,7 @@ pub(crate) const UNKNOWN_WORKBENCH: i64 = -32004;
 const PROTOCOL_FAULT: u16 = 1002;
 const UNSUPPORTED_DATA: u16 = 1003;
 const TOO_LARGE: u16 = 1009;
-const UNSUPPORTED_VERSION_CLOSE: u16 = 4001;
+const NORMAL_CLOSURE: u16 = 1000;
 
 #[derive(Debug)]
 pub(crate) struct RpcError {
@@ -52,6 +52,13 @@ pub(crate) struct RpcError {
 }
 
 impl RpcError {
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self {
+            code: INVALID_PARAMS,
+            message: message.into(),
+        }
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
             code: INTERNAL_ERROR,
@@ -69,7 +76,7 @@ pub(crate) struct Matara {
 }
 
 impl Matara {
-    pub async fn request(&self, method: &str, params: Value) -> Reply {
+    pub async fn request(&self, method: &str, params: Value, limit: Duration) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
         self.pending
@@ -77,9 +84,17 @@ impl Matara {
             .expect("pending requests")
             .insert(id, sender);
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        receiver
-            .await
-            .unwrap_or_else(|_| Err(RpcError::internal("The connection with Matara closed.")))
+        match tokio::time::timeout(limit, receiver).await {
+            Ok(reply) => reply
+                .unwrap_or_else(|_| Err(RpcError::internal("The connection with Matara closed."))),
+            Err(_) => {
+                self.pending.lock().expect("pending requests").remove(&id);
+                Err(RpcError::internal(format!(
+                    "Matara did not answer within {} seconds.",
+                    limit.as_secs()
+                )))
+            }
+        }
     }
 
     fn send(&self, message: Value) {
@@ -256,7 +271,7 @@ async fn serve(state: State, socket: WebSocket) {
                             "message": "Unsupported protocol version",
                             "data": {"supported": [PROTOCOL_VERSION]},
                         }}));
-                        matara.close(UNSUPPORTED_VERSION_CLOSE);
+                        matara.close(NORMAL_CLOSURE);
                         break;
                     }
                     None => matara.refuse(&id, INVALID_PARAMS, "Invalid params"),
@@ -285,4 +300,26 @@ async fn serve(state: State, socket: WebSocket) {
     drop(matara);
     let _ = writer.await;
     tracing::info!("Matara disconnected");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unanswered_request_fails_and_is_forgotten() {
+        let (outgoing, _queued) = mpsc::unbounded_channel();
+        let matara = Matara {
+            outgoing,
+            pending: Mutex::default(),
+            next_id: AtomicU64::new(1),
+        };
+        let error = matara
+            .request("timer/create", json!({}), Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, INTERNAL_ERROR);
+        assert!(error.message.starts_with("Matara did not answer within"));
+        assert!(matara.pending.lock().unwrap().is_empty());
+    }
 }
