@@ -14,7 +14,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && rm -rf /var/lib/apt/lists/* \
  && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --from=build /matara-ext-github /usr/local/bin/
-COPY --chmod=0755 station/github-station-login /usr/local/bin/github-station-login
 COPY LICENSE NOTICE /usr/share/doc/matara-ext-github/
 USER 10001:10001
 VOLUME ["/data"]

@@ -31,14 +31,13 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
 
+  # The branch rules require a check of this name.
   station-script:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Check the Station setup script
+      - name: Check the scripts run in a Workbench
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck jq busybox-static
-          shellcheck -s sh station/github-station-login tests/github-station-login.sh
-          dash -n station/github-station-login
-          busybox sh -n station/github-station-login
-      - run: sh tests/github-station-login.sh
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck src/workbench/install-gh.sh src/workbench/login.sh
+          cat src/workbench/login.sh src/workbench/git.sh | shellcheck -s sh -

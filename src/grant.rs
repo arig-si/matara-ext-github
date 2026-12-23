@@ -1,59 +1,17 @@
-mod cache;
-
 use std::{
     collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
+    time::Duration,
 };
 
-use axum::{
-    Json, Router,
-    body::to_bytes,
-    extract::{Request, State as ExtractState},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::post,
-};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use uuid::Uuid;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
-    EXTENSION_KEY, Failure, HttpResult, State,
+    Failure, HttpResult, State,
     github::{Installation, Repository},
-    matches_key, single_header,
     storage::App,
 };
-
-use cache::CacheKey;
-pub(crate) use cache::TokenCache;
-
-const REFUSAL_CONTENT_TYPE: &str = "text/vnd.matara.github-station-refusal; charset=utf-8";
-
-pub(crate) fn routes() -> Router<State> {
-    Router::new().route("/token", post(token))
-}
-
-#[derive(Deserialize)]
-struct Context {
-    #[serde(flatten)]
-    identity: RunIdentity,
-    #[serde(rename = "floor_name")]
-    _floor_name: String,
-    #[serde(rename = "station_name")]
-    _station_name: String,
-}
-
-#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-struct RunIdentity {
-    floor_id: Uuid,
-    revision_id: Uuid,
-    revision_number: NonZeroU64,
-    station_id: Uuid,
-    work_order_id: Uuid,
-    work_item_id: Uuid,
-    run: u64,
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,13 +31,24 @@ pub(crate) const MANIFEST_WRITES: &[&str] = &[
     "workflows",
 ];
 
-#[derive(Deserialize)]
-struct Grant {
-    repositories: Vec<String>,
-    permissions: Permissions,
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Grant {
+    pub repositories: Vec<String>,
+    pub permissions: Permissions,
 }
 
 impl Grant {
+    pub fn parse(configuration: &Value) -> HttpResult<Self> {
+        let grant = Self::deserialize(configuration).map_err(|_| {
+            Failure::bad(
+                "The Station's configuration must have a repositories list of owner/repo names and a permissions map of read or write levels.",
+            )
+        })?;
+        grant.validate()?;
+        grant.require_one_account()?;
+        Ok(grant)
+    }
+
     fn validate(&self) -> HttpResult<()> {
         if !(1..=500).contains(&self.repositories.len()) || self.permissions.is_empty() {
             return Err(Failure::bad(
@@ -155,117 +124,27 @@ fn invalid_repository() -> Failure {
     Failure::bad("Declare distinct exact GitHub repositories in owner/repo form.")
 }
 
-fn proxy_json<T: DeserializeOwned>(headers: &HeaderMap, name: &str) -> Option<T> {
-    let encoded = single_header(headers, name)?;
-    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
-    // Deserializing a Rust struct can also accept a positional JSON array.
-    if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
-        return None;
-    }
-    serde_json::from_slice(&bytes).ok()
-}
-
 pub(crate) fn disconnected() -> Failure {
     Failure::conflict("Connect a GitHub App on the Extension Owner page first.")
 }
 
-async fn token(ExtractState(state): ExtractState<State>, request: Request) -> Response {
-    let identity = match authorize(&state, request.headers()) {
-        Ok(identity) => identity,
-        Err(error) => return refusal(error, None),
-    };
-    station_token(&state, identity, request).await.map_or_else(
-        |error| refusal(error, Some(identity)),
-        IntoResponse::into_response,
-    )
+pub(crate) async fn connected_app(state: &State) -> HttpResult<App> {
+    state.app.lock().await.clone().ok_or_else(disconnected)
 }
 
-fn refusal(error: Failure, identity: Option<RunIdentity>) -> Response {
-    tracing::info!(
-        work_item_id = identity.map(|identity| tracing::field::display(identity.work_item_id)),
-        run = identity.map(|identity| identity.run),
-        status = error.0.as_u16(), reason = %error.1,
-        "Station token request rejected"
-    );
-    let actionable = matches!(error.0, StatusCode::BAD_REQUEST | StatusCode::CONFLICT);
-    let mut response = error.into_response();
-    if actionable {
-        response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static(REFUSAL_CONTENT_TYPE),
-        );
-    }
-    response
+pub(crate) struct Credentials {
+    pub token: String,
+    pub login: String,
+    pub commit_email: String,
 }
 
-async fn station_token(
-    state: &State,
-    identity: RunIdentity,
-    request: Request,
-) -> HttpResult<Json<TokenResponse>> {
-    let grant = read_grant(request).await?;
-    tracing::info!(
-        floor_id = %identity.floor_id, revision_id = %identity.revision_id,
-        revision_number = identity.revision_number.get(), station_id = %identity.station_id,
-        work_order_id = %identity.work_order_id, work_item_id = %identity.work_item_id,
-        run = identity.run, repositories = ?grant.repositories, permissions = %serde_json::json!(grant.permissions),
-        "Station requested a GitHub token"
-    );
-    grant.require_one_account()?;
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(90),
-        issue(state, identity, grant),
-    )
-    .await
-    .map_err(|_| Failure::upstream())?
-    .map(Json)
-}
-
-fn authorize(state: &State, headers: &HeaderMap) -> HttpResult<RunIdentity> {
-    if !single_header(headers, EXTENSION_KEY)
-        .is_some_and(|value| matches_key(value, &state.station_key))
-    {
-        return Err(Failure::forbidden());
-    }
-    let context: Context = proxy_json(headers, "x-matara-context")
-        .ok_or_else(|| Failure::bad("The Matara context header is missing or invalid."))?;
-    Ok(context.identity)
-}
-
-async fn read_grant(request: Request) -> HttpResult<Grant> {
-    let grant: Grant = proxy_json(request.headers(), "x-matara-station-data")
-        .ok_or_else(|| Failure::bad("The Matara Station data header is missing or invalid."))?;
-    if request.uri().query().is_some()
-        || !to_bytes(request.into_body(), 0)
-            .await
-            .is_ok_and(|body| body.is_empty())
-    {
-        return Err(Failure::bad(
-            "The token request must have an empty body and no query.",
-        ));
-    }
-
-    grant.validate()?;
-    Ok(grant)
-}
-
-#[derive(Clone, Serialize)]
-struct TokenResponse {
-    token: String,
-    expires_at: String,
-    commit_email: String,
-}
-
-async fn issue(state: &State, identity: RunIdentity, grant: Grant) -> HttpResult<TokenResponse> {
-    let app = state.app.lock().await.clone().ok_or_else(disconnected)?;
-    app.connection
-        .tokens
-        .get_or_issue(CacheKey::new(identity, &grant), || mint(state, &app, grant))
+pub(crate) async fn mint(state: &State, app: &App, grant: &Grant) -> HttpResult<Credentials> {
+    tokio::time::timeout(Duration::from_secs(90), issue(state, app, grant))
         .await
+        .map_err(|_| Failure::upstream())?
 }
 
-async fn mint(state: &State, app: &App, grant: Grant) -> HttpResult<TokenResponse> {
+async fn issue(state: &State, app: &App, grant: &Grant) -> HttpResult<Credentials> {
     let github = &state.github;
     let bearer = app.jwt().map_err(|_| Failure::internal())?;
     let jwt = bearer.as_str();
@@ -276,17 +155,17 @@ async fn mint(state: &State, app: &App, grant: Grant) -> HttpResult<TokenRespons
         .buffered(8)
         .try_collect::<Vec<_>>()
         .await?;
-    let installation = check_installations(&grant, &installations)?;
+    let installation = check_installations(grant, &installations)?;
     // Use metadata-only service credentials to confirm coverage and get stable IDs.
     let available = github.repositories(&bearer, installation.id).await?;
-    let scope = narrow(&grant, &available)?;
+    let scope = narrow(grant, &available)?;
     let commit_email = crate::storage::bot_email(state, app).await?;
     let minted = github
         .station_token(&bearer, installation.id, &scope)
         .await?;
-    Ok(TokenResponse {
+    Ok(Credentials {
         token: minted.token,
-        expires_at: minted.expires_at,
+        login: format!("{}[bot]", app.identity().slug),
         commit_email,
     })
 }

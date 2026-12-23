@@ -1,7 +1,9 @@
+mod extension;
 mod github;
+mod grant;
 mod owner;
-mod station;
 mod storage;
+mod workbench;
 
 use std::{env, sync::Arc};
 
@@ -25,7 +27,7 @@ struct Service {
     github: GitHub,
     store: Store,
     app: Mutex<Option<App>>,
-    station_key: String,
+    extension_key: String,
     owner_key: String,
     origin: String,
     authority: String,
@@ -37,13 +39,13 @@ struct Service {
 type State = Arc<Service>;
 
 impl Service {
-    fn new(station_key: String, owner_key: String, url: &str, store: Store) -> Result<Self> {
+    fn new(extension_key: String, owner_key: String, url: &str, store: Store) -> Result<Self> {
         ensure!(
-            station_key.len() == 43 && station_key.bytes().all(key_byte),
+            extension_key.len() == 43 && extension_key.bytes().all(key_byte),
             "MATARA_EXTENSION_KEY must be a 43-character URL-safe key"
         );
         ensure!(
-            owner_key.len() >= 32 && owner_key.bytes().all(key_byte) && owner_key != station_key,
+            owner_key.len() >= 32 && owner_key.bytes().all(key_byte) && owner_key != extension_key,
             "MATARA_EXTENSION_OWNER_KEY must be an independent URL-safe key"
         );
         let url = Url::parse(url).context("invalid MATARA_EXTENSION_PUBLIC_URL")?;
@@ -63,10 +65,10 @@ impl Service {
         let cookie = format!("matara_github_{}", base64_id(origin.as_bytes()));
         let app = store.load()?;
         Ok(Self {
-            github: GitHub::new()?,
+            github: GitHub::new(github::API)?,
             store,
             app: Mutex::new(app),
-            station_key,
+            extension_key,
             owner_key,
             origin,
             authority,
@@ -76,8 +78,6 @@ impl Service {
         })
     }
 }
-
-const EXTENSION_KEY: &str = "x-matara-extension-key";
 
 fn key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
@@ -131,6 +131,12 @@ impl Failure {
     }
 }
 
+impl From<Failure> for extension::RpcError {
+    fn from(failure: Failure) -> Self {
+        Self::internal(failure.1)
+    }
+}
+
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         (self.0, self.1).into_response()
@@ -157,7 +163,7 @@ async fn private_response(request: Request, next: Next) -> Response {
 
 fn router(state: State) -> Router {
     Router::new()
-        .merge(station::routes())
+        .merge(extension::routes())
         .merge(owner::routes(state.clone()))
         .layer(middleware::from_fn(private_response))
         .with_state(state)
