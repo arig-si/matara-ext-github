@@ -10,8 +10,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     Failure, HttpResult,
+    app::{Identity, ManifestConversion},
     grant::{Permissions, Scope},
-    storage::{Identity, ManifestConversion},
 };
 
 pub(crate) const API: &str = "https://api.github.com";
@@ -58,7 +58,7 @@ pub(crate) struct Account {
     pub login: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 pub(crate) struct Repository {
     pub id: u64,
     pub full_name: String,
@@ -130,19 +130,17 @@ impl GitHub {
         .await
     }
 
-    pub async fn bot_id(&self, app: &Identity) -> HttpResult<u64> {
+    pub async fn bot_id(&self, token: &str, app: &Identity) -> HttpResult<u64> {
         let url = format!("{}/users/{}%5Bbot%5D", self.api, app.slug);
         let bot: NumericId = decode(
             self.client
                 .get(url)
+                .bearer_auth(token)
                 .send()
                 .await
                 .map_err(|_| Failure::upstream())?,
         )
         .await?;
-        if bot.id == 0 {
-            return Err(Failure::upstream());
-        }
         Ok(bot.id)
     }
 
@@ -357,6 +355,17 @@ fn check_status(response: Response) -> HttpResult<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jwt_names_the_app_and_lasts_ten_minutes() {
+        let key = EncodingKey::from_rsa_pem(crate::tests::PEM.as_bytes()).unwrap();
+        let jwt = jwt(48, &key).unwrap();
+        let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(jwt).unwrap();
+        assert_eq!(decoded.header.alg, Algorithm::RS256);
+        assert_eq!(decoded.claims["iss"], "48");
+        let time = |claim: &str| decoded.claims[claim].as_u64().unwrap();
+        assert_eq!(time("exp") - time("iat"), 600);
+    }
 
     #[test]
     fn pagination_follows_only_expected_https_github_endpoint() {

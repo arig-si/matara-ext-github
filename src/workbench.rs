@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
-    State,
+    Failure, State,
+    app::{self, App},
     extension::{Matara, RpcError, UNKNOWN_WORKBENCH},
     grant::{self, Credentials, Grant},
-    storage::App,
 };
 
 const INSTALL_GH: &str = include_str!("workbench/install-gh.sh");
@@ -96,7 +96,9 @@ async fn set_up(state: &State, matara: &Matara, request: Prepare) -> Result<Valu
         repositories = ?grant.repositories, permissions = %json!(grant.permissions),
         "Preparing a Workbench for GitHub"
     );
-    let app = grant::connected_app(state).await?;
+    let app = app::connected(state, matara)
+        .await?
+        .ok_or_else(Failure::disconnected)?;
     let workbench = &request.workbench_id;
     let installed = exec(
         matara,
@@ -178,7 +180,9 @@ pub(crate) async fn renew(
 
 async fn refresh(state: &State, matara: &Matara, payload: Payload) -> Result<(), RpcError> {
     let grant = Grant::parse(&payload.configuration)?;
-    let app = grant::connected_app(state).await?;
+    let app = app::connected(state, matara)
+        .await?
+        .ok_or_else(Failure::disconnected)?;
     let (credentials, renew_at) = mint(state, &app, &grant).await?;
     let written = exec(
         matara,

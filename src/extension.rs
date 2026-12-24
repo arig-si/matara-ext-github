@@ -15,22 +15,23 @@ use axum::{
             CloseFrame, Message, WebSocket, WebSocketUpgrade, rejection::WebSocketUpgradeRejection,
         },
     },
-    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
 };
 
-use crate::{State, matches_key, single_header, workbench};
+use crate::{State, workbench};
 
 const PROTOCOL_VERSION: i64 = 1;
 const MAX_MESSAGE_BYTES: usize = 8_000_000;
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
+const STORAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -69,6 +70,11 @@ impl RpcError {
 
 type Reply = Result<Value, RpcError>;
 
+#[derive(Deserialize)]
+struct Stored<T> {
+    value: T,
+}
+
 pub(crate) struct Matara {
     outgoing: mpsc::UnboundedSender<Message>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
@@ -95,6 +101,21 @@ impl Matara {
                 )))
             }
         }
+    }
+
+    pub async fn stored<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, RpcError> {
+        let reply = self
+            .request("storage/get", json!({"key": key}), STORAGE_TIMEOUT)
+            .await?;
+        let stored: Option<Stored<T>> = serde_json::from_value(reply)
+            .map_err(|_| RpcError::internal("Matara sent an unreadable storage/get result."))?;
+        Ok(stored.map(|stored| stored.value))
+    }
+
+    pub async fn store(&self, key: &str, value: Value, secret: bool) -> Result<(), RpcError> {
+        let params = json!({"key": key, "value": value, "secret": secret});
+        self.request("storage/set", params, STORAGE_TIMEOUT).await?;
+        Ok(())
     }
 
     fn send(&self, message: Value) {
@@ -168,16 +189,8 @@ pub(crate) fn routes() -> Router<State> {
 
 async fn connect(
     ExtractState(state): ExtractState<State>,
-    headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let authorized = single_header(&headers, header::AUTHORIZATION.as_str())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|key| matches_key(key, &state.extension_key));
-    if !authorized {
-        tracing::warn!("Refused a connection with a wrong Extension key");
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
     match upgrade {
         Ok(upgrade) => upgrade
             .max_message_size(2 * MAX_MESSAGE_BYTES)
@@ -259,10 +272,15 @@ async fn serve(state: State, socket: WebSocket) {
                 match params.get("protocolVersion").and_then(Value::as_i64) {
                     Some(PROTOCOL_VERSION) => {
                         initialized = true;
-                        matara.respond(
-                        &id,
-                        Ok(json!({"protocolVersion": PROTOCOL_VERSION, "hooks": ["workbench/prepare"]})),
-                    );
+                        *state.matara.lock().expect("connection with Matara") =
+                            Arc::downgrade(&matara);
+                        let answer = json!({
+                            "protocolVersion": PROTOCOL_VERSION,
+                            "hooks": ["workbench/prepare"],
+                            "title": "GitHub",
+                            "ui": {"settings": "/settings"},
+                        });
+                        matara.respond(&id, Ok(answer));
                         tracing::info!("Matara connected");
                     }
                     Some(_) => {

@@ -11,11 +11,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/* \
- && install -d -m 0700 -o 10001 -g 10001 /data
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /matara-ext-github /usr/local/bin/
 COPY LICENSE NOTICE /usr/share/doc/matara-ext-github/
 USER 10001:10001
-VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/matara-ext-github"]

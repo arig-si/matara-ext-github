@@ -4,13 +4,13 @@
 
 > Found a bug or have an idea for this component? Open an issue in [arig-si/matara-ce](https://github.com/arig-si/matara-ce/issues). This repository does not take issues; report security problems privately through its Security tab.
 
-The GitHub Extension gives a Station's agent short-lived GitHub App installation tokens for the repositories and permissions its Station declares. The Owner connects one GitHub App per Extension instance. A Station declaration can use repositories from one active installation of that App on GitHub.com.
+The GitHub Extension gives a Station's agent short-lived GitHub App installation tokens for the repositories and permissions its Station declares. An Owner connects one GitHub App from Matara's Settings page. A Station declaration can use repositories from one active installation of that App on GitHub.com.
 
-It is a Matara Extension that speaks Extension protocol version 1: Matara opens a WebSocket to it, and it asks for one Extension Hook, `workbench/prepare`.
+It is a Matara Extension that speaks Extension protocol version 1: Matara opens a WebSocket to it, and it asks for one Extension Hook, `workbench/prepare`. Users reach its pages through Matara, and Matara stores its state.
 
 ## Run and register it
 
-Run `ghcr.io/arig-si/matara-ext-github:latest` on a private network reachable from your Matara server, with container port `8080` and a persistent writable volume at `/data`. Provide a browser route bound to loopback for local use, or use an HTTPS reverse proxy for a remote Owner. At the reverse proxy, preserve the configured public Host and forward the browser's Origin unchanged. Keep the same public origin for the bootstrap page and the manifest callback at `/owner/callback`.
+Run `ghcr.io/arig-si/matara-ext-github:latest` on a private network reachable from your Matara server, on container port `8080`. It needs no published port and no volume.
 
 Register the Extension as the Matara Owner, with the address **as reachable from Matara**: `ws://` or `wss://`, with the path `/matara`. Use `wss` unless the connection never leaves a trusted network. Substitute your Matara address, token file and service address.
 
@@ -36,20 +36,16 @@ Set the following service environment variables in your deployment's private con
 | Variable | Value |
 | --- | --- |
 | `MATARA_EXTENSION_KEY` | The registration response's `data.key`. |
-| `MATARA_EXTENSION_OWNER_KEY` | A separate stable random capability. For example, generate 32 random bytes and encode them as unpadded base64url. |
-| `MATARA_EXTENSION_PUBLIC_URL` | The exact browser origin, including a nondefault port if used. Omit the path and fragment. |
 | `MATARA_GITHUB_APP_ID` | The numeric **App ID**, supplied together with the next setting when connecting an existing App. |
 | `MATARA_GITHUB_APP_PRIVATE_KEY_FILE` | The container path to the existing App's PEM, mounted read-only and readable by the service user. |
 
-Keep secret files at mode `0600` and the data directory at mode `0700`, owned by the service user so the service can write to the volume. The browser capability is independent of the Matara registration key. A loopback host publication still leaves the container port reachable from peers on the bridge, so the Owner session is required there as well.
+Keep secret files at mode `0600`. The App you connect in the browser is kept in Matara's storage for this Extension, its private key as a secret.
 
 ## Connect a GitHub App
 
-Open `<MATARA_EXTENSION_PUBLIC_URL>/#key=<owner key>` in your browser. The browser removes the fragment and exchanges the capability for a session. Keep the link private.
+As an Owner, open **Settings** in Matara. The GitHub card links to a page that creates a private App on GitHub, in your personal account or in an organization you name. Give the App a name on GitHub and confirm. GitHub sends you back to Matara's Settings page, where the card now shows the App. Choose **Install on more repositories**, select the account, choose **Only select repositories**, and select the repositories your Stations will use. For an organization, involve an administrator authorized by its App policies.
 
-On the Owner page, choose the personal account flow or enter the GitHub organization login. Continue to GitHub, confirm creation of the private App in the intended account, and finish the callback in the same browser session. Follow the installation link, select the account, choose **Only select repositories**, and select the repositories your Stations will use. For an organization, involve an administrator authorized by its App policies. Return to the Owner page and verify that the intended installation and repositories appear.
-
-If GitHub refuses an HTTP loopback manifest URL or callback, use a self-managed HTTPS Owner origin for the manifest flow, or use an existing App: leave the browser flow out, open the App's settings in GitHub, set the repository permissions the Stations need, generate a private key, and start the service with `MATARA_GITHUB_APP_ID` and `MATARA_GITHUB_APP_PRIVATE_KEY_FILE`. Use a fresh data volume for a different App. If the volume already holds an App, the configured identity must agree with it. Install the App from its GitHub settings and select the intended repositories. Webhook subscriptions are unnecessary for either path.
+To use an existing App instead, open its settings in GitHub, set the repository permissions the Stations need, generate a private key, and start the service with `MATARA_GITHUB_APP_ID` and `MATARA_GITHUB_APP_PRIVATE_KEY_FILE`. The service then uses this App, also when another was connected in the browser. Webhook subscriptions are unnecessary either way.
 
 ## Choose a Station grant
 

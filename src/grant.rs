@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use crate::{
     Failure, HttpResult, State,
+    app::App,
     github::{Installation, Repository},
-    storage::App,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -66,9 +66,7 @@ impl Grant {
             if !valid_login(owner)
                 || !(1..=100).contains(&repo.len())
                 || matches!(repo, "." | "..")
-                || !repo
-                    .bytes()
-                    .all(|byte| crate::key_byte(byte) || byte == b'.')
+                || !repo.bytes().all(|byte| login_byte(byte) || byte == b'.')
                 || !seen.insert(full_name.to_ascii_lowercase())
             {
                 return Err(invalid_repository());
@@ -115,24 +113,20 @@ impl Grant {
     }
 }
 
-pub(crate) fn valid_login(login: &str) -> bool {
+fn valid_login(login: &str) -> bool {
     // Underscores are allowed in enterprise-managed user login names.
     (1..=100).contains(&login.len())
         && login.starts_with(|character: char| character.is_ascii_alphanumeric())
         && login.ends_with(|character: char| character.is_ascii_alphanumeric())
-        && login.bytes().all(crate::key_byte)
+        && login.bytes().all(login_byte)
+}
+
+fn login_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 
 fn invalid_repository() -> Failure {
     Failure::bad("Declare distinct exact GitHub repositories in owner/repo form.")
-}
-
-pub(crate) fn disconnected() -> Failure {
-    Failure::conflict("Connect a GitHub App on the Extension Owner page first.")
-}
-
-pub(crate) async fn connected_app(state: &State) -> HttpResult<App> {
-    state.app.lock().await.clone().ok_or_else(disconnected)
 }
 
 pub(crate) struct Credentials {
@@ -162,14 +156,15 @@ async fn issue(state: &State, app: &App, grant: &Grant) -> HttpResult<Credential
     // Use metadata-only service credentials to confirm coverage and get stable IDs.
     let available = github.repositories(&bearer, installation.id).await?;
     let scope = narrow(grant, &available)?;
-    let commit_email = crate::storage::bot_email(state, app).await?;
     let minted = github
         .station_token(&bearer, installation.id, &scope)
         .await?;
+    let bot_id = github.bot_id(&minted.token, &app.identity).await?;
+    let login = format!("{}[bot]", app.identity.slug);
     Ok(Credentials {
         token: minted.token,
-        login: format!("{}[bot]", app.identity().slug),
-        commit_email,
+        commit_email: format!("{bot_id}+{login}@users.noreply.github.com"),
+        login,
     })
 }
 
