@@ -53,7 +53,7 @@ If GitHub refuses an HTTP loopback manifest URL or callback, use a self-managed 
 
 ## Choose a Station grant
 
-Grant the Installation access to the repositories the Floor may use. Each Station then requests a subset using 1–500 distinct exact `owner/repo` names, with GitHub's case-insensitive matching, and a nonempty map of supported repository permissions. Each repository must resolve to the same active installation and match its account. Account and organization permissions are outside this grant. Matara sends the Station's declaration to the Extension, which asks GitHub for a token narrowed to both the repositories and the permissions. The agent cannot widen its own token. For work across installations, use separate Station declarations.
+Grant the Installation access to the repositories the Floor may use. Each Station then requests a subset using 1–50 distinct exact `owner/repo` names, with GitHub's case-insensitive matching, and a nonempty map of supported repository permissions. Each repository must resolve to the same active installation and match its account. Account and organization permissions are outside this grant. Matara sends the Station's declaration to the Extension, which asks GitHub for a token narrowed to both the repositories and the permissions. The agent cannot widen its own token. For work across installations, use separate Station declarations.
 
 The manifest asks for the write levels below so the Owner can configure Stations for those operations. In each Station, request only the read or write level the work needs. For an existing App, check both the App's configured permissions and the installation's approved permissions after changes.
 

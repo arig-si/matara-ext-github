@@ -31,6 +31,8 @@ pub(crate) const MANIFEST_WRITES: &[&str] = &[
     "workflows",
 ];
 
+const MAX_REPOSITORIES: usize = 50;
+
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Grant {
     pub repositories: Vec<String>,
@@ -50,10 +52,11 @@ impl Grant {
     }
 
     fn validate(&self) -> HttpResult<()> {
-        if !(1..=500).contains(&self.repositories.len()) || self.permissions.is_empty() {
-            return Err(Failure::bad(
-                "Declare 1–500 repositories and at least one repository permission.",
-            ));
+        if !(1..=MAX_REPOSITORIES).contains(&self.repositories.len()) || self.permissions.is_empty()
+        {
+            return Err(Failure::bad(format!(
+                "Declare 1–{MAX_REPOSITORIES} repositories and at least one repository permission."
+            )));
         }
         let mut seen = BTreeSet::new();
         for full_name in &self.repositories {
@@ -323,6 +326,21 @@ mod tests {
                 ("issues".into(), "write".into()),
             ]),
         }
+    }
+
+    #[test]
+    fn a_station_declares_at_most_fifty_repositories() {
+        let declare = |count: usize| {
+            let repositories: Vec<_> = (0..count).map(|n| format!("team/repo-{n}")).collect();
+            Grant::parse(
+                &json!({"repositories": repositories, "permissions": {"contents": "read"}}),
+            )
+        };
+        assert!(declare(50).is_ok());
+        assert_eq!(
+            declare(51).err().unwrap().1,
+            "Declare 1–50 repositories and at least one repository permission."
+        );
     }
 
     #[test]

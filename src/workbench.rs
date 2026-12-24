@@ -301,4 +301,32 @@ fn commit_name(floor: &str, revision: u64, station: &str) -> String {
 }
 
 #[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    #[test]
+    fn the_largest_grant_fits_in_a_timer_payload() {
+        let repositories: Vec<_> = (0..50)
+            .map(|n| format!("{}/{n:0>100}", "o".repeat(100)))
+            .collect();
+        let grant = Grant::parse(&json!({
+            "repositories": repositories,
+            "permissions": {
+                "actions": "write", "checks": "write", "contents": "write", "issues": "write",
+                "metadata": "read", "pull_requests": "write", "workflows": "write"
+            }
+        }))
+        .ok()
+        .unwrap();
+        let payload = Payload {
+            workbench_id: "wb_01h455vb4pex5vsknk084sn02q".into(),
+            configuration: json!(grant),
+        };
+        let bytes = serde_json::to_vec(&payload).unwrap().len();
+        println!("{bytes}");
+        assert!(bytes < 16 * 1024, "{bytes}");
+    }
+}
+
+#[cfg(test)]
 mod tests;
