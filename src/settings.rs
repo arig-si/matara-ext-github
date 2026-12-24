@@ -9,7 +9,6 @@ use axum::{
     routing::get,
 };
 use maud::{DOCTYPE, Html, html};
-use reqwest::Url;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -65,16 +64,7 @@ async fn settings(ExtractState(state): ExtractState<State>) -> HttpResult<impl I
     ))
 }
 
-#[derive(Deserialize)]
-struct Connect {
-    organization: Option<String>,
-}
-
-async fn connect(
-    ExtractState(state): ExtractState<State>,
-    Query(Connect { organization }): Query<Connect>,
-    headers: HeaderMap,
-) -> HttpResult<Html> {
+async fn connect(ExtractState(state): ExtractState<State>, headers: HeaderMap) -> HttpResult<Html> {
     let base = headers
         .get("matara-base-url")
         .and_then(|value| value.to_str().ok())
@@ -86,17 +76,7 @@ async fn connect(
         "default_events": [],
         "default_permissions": MANIFEST_WRITES.iter().map(|name| (*name, "write")).collect::<BTreeMap<_, _>>(),
     });
-    let mut action = Url::parse("https://github.com").expect("GitHub URL");
-    action
-        .path_segments_mut()
-        .expect("GitHub URL has a path")
-        .extend(
-            organization
-                .iter()
-                .flat_map(|login| ["organizations", login]),
-        )
-        .extend(["settings", "apps", "new"]);
-    action.query_pairs_mut().append_pair("state", &state.nonce);
+    let action = format!("https://github.com/settings/apps/new?state={}", state.nonce);
     Ok(html! {
         (DOCTYPE)
         html lang="en" {
@@ -111,20 +91,13 @@ async fn connect(
                 p { "GitHub asks for the App's name and creates it. Then install it on the repositories your Stations use." }
                 form method="post" action=(action) {
                     input type="hidden" name="manifest" value=(manifest);
-                    button {
-                        "Create the App in "
-                        @if let Some(login) = &organization { (login) } @else { "your personal account" }
+                    p {
+                        label for="organization" { "Organization, or empty for your personal account: " }
+                        input id="organization";
                     }
+                    button { "Create the App on GitHub" }
                 }
-                @if organization.is_none() {
-                    form {
-                        p {
-                            label { "Or in an organization: " input name="organization" required; }
-                            " "
-                            button { "Continue" }
-                        }
-                    }
-                }
+                script { (Html::from_already_escaped_const(include_str!("settings/connect.js"))) }
             }
         }
     })

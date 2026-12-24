@@ -137,11 +137,6 @@ async fn the_connect_page_posts_a_manifest_to_github() {
             "&quot;redirect_url&quot;:&quot;https://matara.test/ext/github/callback&quot;"
         )
     );
-
-    let page = extension.text("/connect?organization=arig-si").await;
-    assert!(page.contains(&format!(
-        "action=\"https://github.com/organizations/arig-si/settings/apps/new?state={nonce}\""
-    )));
 }
 
 #[tokio::test]
