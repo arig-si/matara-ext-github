@@ -15,28 +15,20 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use rand::{SeedableRng, rngs::StdRng};
-use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, net::TcpListener, net::TcpStream, process::Command};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{Error as WsError, Message, client::IntoClientRequest},
+use tokio::{io::AsyncWriteExt, process::Command};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+
+use crate::{
+    Service,
+    app::App,
+    github::GitHub,
+    router,
+    tests::{EXTENSION_KEY, PEM, Socket, dial, serve},
 };
 
-use crate::{Service, Store, github::GitHub, router, storage::App};
-
-const EXTENSION_KEY: &str = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-const OWNER_KEY: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefg";
 const WORKBENCH: &str = "wb_01h455vb4pex5vsknk084sn02q";
-
-async fn serve(router: Router) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    address
-}
 
 async fn fake_github() -> String {
     let minted = Arc::new(Mutex::new(0));
@@ -98,35 +90,14 @@ fn logged() -> String {
     LOG.with_borrow(|log| String::from_utf8(log.clone()).unwrap())
 }
 
-async fn extension() -> (TempDir, String) {
+async fn extension() -> String {
     capture_log();
-    let data = tempfile::tempdir().unwrap();
-    let mut state = Service::new(
-        EXTENSION_KEY.to_owned(),
-        OWNER_KEY.to_owned(),
-        "http://127.0.0.1:32101",
-        Store::open(data.path()).unwrap(),
-    )
-    .unwrap();
-    state.github = GitHub::new(&fake_github().await).unwrap();
-    let pem = RsaPrivateKey::new(&mut StdRng::seed_from_u64(37), 2048)
-        .unwrap()
-        .to_pkcs1_pem(Default::default())
-        .unwrap()
-        .to_string();
-    let conversion = json!({"id": 48, "slug": "matara-test", "name": "Matara Test", "pem": pem});
-    *state.app.lock().await =
-        Some(App::from_conversion(serde_json::from_value(conversion).unwrap()).unwrap());
+    let github = GitHub::new(&fake_github().await).unwrap();
+    let identity = json!({"id": 48, "slug": "matara-test", "name": "Matara Test"});
+    let app = App::new(serde_json::from_value(identity).unwrap(), &PEM).unwrap();
+    let state = Service::new(EXTENSION_KEY.into(), github, Some(app)).unwrap();
     let address = serve(router(Arc::new(state))).await;
-    (data, format!("ws://{address}/matara"))
-}
-
-async fn dial(url: &str, key: &str) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, WsError> {
-    let mut request = url.into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert("authorization", format!("Bearer {key}").parse().unwrap());
-    connect_async(request).await.map(|(socket, _)| socket)
+    format!("ws://{address}/matara")
 }
 
 struct Workbench {
@@ -218,7 +189,7 @@ impl Workbench {
 }
 
 struct Matara {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    socket: Socket,
     workbench: Workbench,
     gone: bool,
     sent: Vec<Value>,
@@ -240,7 +211,12 @@ impl Matara {
             .await;
         assert_eq!(
             answer["result"],
-            json!({"protocolVersion": 1, "hooks": ["workbench/prepare"]})
+            json!({
+                "protocolVersion": 1,
+                "hooks": ["workbench/prepare"],
+                "title": "GitHub",
+                "ui": {"settings": "/settings"}
+            })
         );
         matara
     }
@@ -335,18 +311,16 @@ impl Write for Log {
 
 #[tokio::test]
 async fn a_wrong_key_is_refused() {
-    let (_data, url) = extension().await;
-    for key in [OWNER_KEY, "wrong"] {
-        let Err(WsError::Http(response)) = dial(&url, key).await else {
-            panic!("connected with a wrong key");
-        };
-        assert_eq!(response.status(), 401);
-    }
+    let url = extension().await;
+    let Err(WsError::Http(response)) = dial(&url, "wrong").await else {
+        panic!("connected with a wrong key");
+    };
+    assert_eq!(response.status(), 401);
 }
 
 #[tokio::test]
 async fn another_protocol_version_and_unknown_methods_are_refused() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, Workbench::usual()).await;
     let answer = matara.call("workbench/polish", json!({})).await;
     assert_eq!(answer["error"]["code"], -32601);
@@ -361,7 +335,7 @@ async fn another_protocol_version_and_unknown_methods_are_refused() {
 
 #[tokio::test]
 async fn an_empty_configuration_needs_nothing() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, Workbench::usual()).await;
     assert_eq!(matara.prepare(json!({})).await["result"], json!({}));
     assert!(matara.sent.is_empty());
@@ -369,7 +343,7 @@ async fn an_empty_configuration_needs_nothing() {
 
 #[tokio::test]
 async fn a_workbench_is_set_up_renewed_and_forgotten_when_gone() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, Workbench::usual()).await;
 
     assert_eq!(matara.prepare(grant()).await["result"], json!({}));
@@ -430,7 +404,7 @@ async fn a_workbench_is_set_up_renewed_and_forgotten_when_gone() {
 
 #[tokio::test]
 async fn failures_are_errors_a_person_can_act_on() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let leaky = "echo \"cannot use $(cat \"$HOME/.config/gh/hosts.yml\")\" >&2; exit 1";
     let workbench = Workbench::new(&[("git", "exit 0"), ("gh", leaky), ("curl", "exit 1")]);
     let mut matara = Matara::connect(&url, workbench).await;
@@ -499,7 +473,7 @@ fn downloading_workbench() -> Workbench {
 
 #[tokio::test]
 async fn gh_is_installed_when_the_checksum_matches() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut workbench = downloading_workbench();
     let sum = std::process::Command::new(workbench.path.join("sha256sum"))
         .arg(workbench.home.path().join("release.tar.gz"))
@@ -520,7 +494,7 @@ async fn gh_is_installed_when_the_checksum_matches() {
 
 #[tokio::test]
 async fn gh_with_a_wrong_checksum_is_not_installed() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, downloading_workbench()).await;
     let answer = matara.prepare(grant()).await;
     let message = answer["error"]["message"].as_str().unwrap();
@@ -530,7 +504,7 @@ async fn gh_with_a_wrong_checksum_is_not_installed() {
 
 #[tokio::test]
 async fn a_missing_sha256sum_is_named() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let workbench = Workbench::new(&[("git", "exit 0"), ("curl", "exit 1")]);
     fs::remove_file(workbench.path.join("sha256sum")).unwrap();
     let mut matara = Matara::connect(&url, workbench).await;
@@ -541,7 +515,7 @@ async fn a_missing_sha256sum_is_named() {
 
 #[tokio::test]
 async fn a_timer_delivered_again_is_handled_once() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, Workbench::usual()).await;
     let fired = json!({
         "timerId": "tmr_1",
@@ -557,7 +531,7 @@ async fn a_timer_delivered_again_is_handled_once() {
 
 #[tokio::test]
 async fn unreadable_params_are_invalid() {
-    let (_data, url) = extension().await;
+    let url = extension().await;
     let mut matara = Matara::connect(&url, Workbench::usual()).await;
     for method in ["workbench/prepare", "timer/fired"] {
         let answer = matara.call(method, json!({})).await;
