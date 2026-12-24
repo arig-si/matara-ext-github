@@ -83,19 +83,25 @@ async fn connect(ExtractState(state): ExtractState<State>, headers: HeaderMap) -
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "Connect a GitHub App" }
-                style { "body { font: 1rem/1.5 system-ui; max-width: 40rem; margin: 3rem auto; padding: 0 1rem }" }
+                title { "GitHub Extension · Matara" }
+                style { (Html::from_already_escaped_const(include_str!("settings/connect.css"))) }
             }
             body {
-                h1 { "Connect a GitHub App" }
-                p { "GitHub asks for the App's name and creates it. Then install it on the repositories your Stations use." }
-                form method="post" action=(action) {
-                    input type="hidden" name="manifest" value=(manifest);
-                    p {
-                        label for="organization" { "Organization, or empty for your personal account: " }
-                        input id="organization";
+                main {
+                    header {
+                        p.product { "Matara Extensions" }
+                        h1 { "GitHub" }
                     }
-                    button { "Create the App on GitHub" }
+                    section {
+                        h2 { "Connect a GitHub App" }
+                        p { "GitHub asks for the App's name and creates it. Then install it on the repositories your Stations use." }
+                        form method="post" action=(action) {
+                            input type="hidden" name="manifest" value=(manifest);
+                            label for="organization" { "Organization, or empty for your personal account" }
+                            input id="organization" autocapitalize="off" spellcheck="false" placeholder="your-organization";
+                            button { "Create the App on GitHub" }
+                        }
+                    }
                 }
                 script { (Html::from_already_escaped_const(include_str!("settings/connect.js"))) }
             }
