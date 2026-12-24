@@ -10,11 +10,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     Failure, HttpResult,
-    station::{Permissions, Scope},
+    grant::{Permissions, Scope},
     storage::{Identity, ManifestConversion},
 };
 
-const API: &str = "https://api.github.com";
+pub(crate) const API: &str = "https://api.github.com";
 const MAX_PAGES: usize = 100;
 
 #[derive(Serialize)]
@@ -38,7 +38,10 @@ pub(crate) fn jwt(app_id: u64, key: &EncodingKey) -> anyhow::Result<String> {
     )?)
 }
 
-pub(crate) struct GitHub(Client);
+pub(crate) struct GitHub {
+    client: Client,
+    api: String,
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Installation {
@@ -80,7 +83,7 @@ pub(crate) struct Minted {
 }
 
 impl GitHub {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(api: &str) -> anyhow::Result<Self> {
         let mut headers = header::HeaderMap::new();
         headers.insert(
             header::ACCEPT,
@@ -98,13 +101,16 @@ impl GitHub {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
             .build()?;
-        Ok(Self(client))
+        Ok(Self {
+            client,
+            api: api.to_owned(),
+        })
     }
 
     pub async fn app_identity(&self, bearer: &str) -> HttpResult<Identity> {
         decode(
-            self.0
-                .get(api_url(&["app"]))
+            self.client
+                .get(self.url(&["app"]))
                 .bearer_auth(bearer)
                 .send()
                 .await
@@ -115,8 +121,8 @@ impl GitHub {
 
     pub async fn convert_manifest(&self, code: &str) -> HttpResult<ManifestConversion> {
         decode(
-            self.0
-                .post(api_url(&["app-manifests", code, "conversions"]))
+            self.client
+                .post(self.url(&["app-manifests", code, "conversions"]))
                 .send()
                 .await
                 .map_err(|_| Failure::upstream())?,
@@ -125,9 +131,9 @@ impl GitHub {
     }
 
     pub async fn bot_id(&self, app: &Identity) -> HttpResult<u64> {
-        let url = format!("{API}/users/{}%5Bbot%5D", app.slug);
+        let url = format!("{}/users/{}%5Bbot%5D", self.api, app.slug);
         let bot: NumericId = decode(
-            self.0
+            self.client
                 .get(url)
                 .send()
                 .await
@@ -147,8 +153,8 @@ impl GitHub {
     ) -> HttpResult<Installation> {
         let (owner, name) = repository.split_once('/').expect("validated repository");
         let response = self
-            .0
-            .get(api_url(&["repos", owner, name, "installation"]))
+            .client
+            .get(self.url(&["repos", owner, name, "installation"]))
             .bearer_auth(bearer)
             .send()
             .await
@@ -168,8 +174,8 @@ impl GitHub {
         scope: &Scope<'_>,
     ) -> HttpResult<Minted> {
         let response = self
-            .0
-            .post(token_url(installation))
+            .client
+            .post(self.token_url(installation))
             .bearer_auth(bearer)
             .json(scope)
             .send()
@@ -202,7 +208,7 @@ impl GitHub {
 
     pub async fn installations(&self, bearer: &str) -> HttpResult<Vec<Installation>> {
         self.pages(
-            page_url(&["app", "installations"]),
+            self.page_url(&["app", "installations"]),
             bearer,
             |page: Vec<Installation>| page,
         )
@@ -217,8 +223,8 @@ impl GitHub {
         // This broad repository selector is only for a service-internal
         // metadata token. The Station mint always has explicit repository IDs.
         let service_token: Minted = decode(
-            self.0
-                .post(token_url(installation))
+            self.client
+                .post(self.token_url(installation))
                 .bearer_auth(bearer)
                 .json(&serde_json::json!({"permissions": {"metadata": "read"}}))
                 .send()
@@ -227,7 +233,7 @@ impl GitHub {
         )
         .await?;
         self.pages(
-            page_url(&["installation", "repositories"]),
+            self.page_url(&["installation", "repositories"]),
             &service_token.token,
             |page: Repositories| page.repositories,
         )
@@ -248,14 +254,14 @@ impl GitHub {
                 return Err(Failure::upstream());
             }
             let response = self
-                .0
+                .client
                 .get(url)
                 .bearer_auth(bearer)
                 .send()
                 .await
                 .map_err(|_| Failure::upstream())?;
             let response = check_status(response)?;
-            let next = next_page(response.headers(), &path)?;
+            let next = next_page(response.headers(), &self.api, &path)?;
             let page = response.json().await.map_err(|_| Failure::upstream())?;
             results.extend(items(page));
             match next {
@@ -265,32 +271,32 @@ impl GitHub {
         }
         Err(Failure::upstream())
     }
+
+    fn url(&self, segments: &[&str]) -> Url {
+        let mut url = Url::parse(&self.api).expect("GitHub API base");
+        url.path_segments_mut()
+            .expect("GitHub API uses paths")
+            .extend(segments.iter().copied());
+        url
+    }
+
+    fn token_url(&self, installation: u64) -> Url {
+        self.url(&[
+            "app",
+            "installations",
+            &installation.to_string(),
+            "access_tokens",
+        ])
+    }
+
+    fn page_url(&self, segments: &[&str]) -> Url {
+        let mut url = self.url(segments);
+        url.query_pairs_mut().append_pair("per_page", "100");
+        url
+    }
 }
 
-fn api_url(segments: &[&str]) -> Url {
-    let mut url = Url::parse(API).expect("fixed GitHub API base");
-    url.path_segments_mut()
-        .expect("GitHub API uses paths")
-        .extend(segments.iter().copied());
-    url
-}
-
-fn token_url(installation: u64) -> Url {
-    api_url(&[
-        "app",
-        "installations",
-        &installation.to_string(),
-        "access_tokens",
-    ])
-}
-
-fn page_url(segments: &[&str]) -> Url {
-    let mut url = api_url(segments);
-    url.query_pairs_mut().append_pair("per_page", "100");
-    url
-}
-
-fn next_page(headers: &header::HeaderMap, path: &str) -> HttpResult<Option<Url>> {
+fn next_page(headers: &header::HeaderMap, api: &str, path: &str) -> HttpResult<Option<Url>> {
     let mut next = None;
     for value in headers.get_all(header::LINK) {
         let links = value.to_str().map_err(|_| Failure::upstream())?;
@@ -308,7 +314,7 @@ fn next_page(headers: &header::HeaderMap, path: &str) -> HttpResult<Option<Url>>
                 .and_then(|target| target.strip_suffix('>'))
                 .and_then(|target| Url::parse(target).ok())
                 .filter(|url| {
-                    url.origin().ascii_serialization() == API
+                    url.origin().ascii_serialization() == api
                         && url.path() == path
                         && url.username().is_empty()
                         && url.password().is_none()
@@ -360,7 +366,11 @@ mod tests {
             "<https://api.github.com/installation/repositories?page=4>; rel=\"last\", <https://api.github.com/installation/repositories?page=2>; rel=\"next\""
         ));
         assert_eq!(
-            next_page(&headers, path).ok().flatten().unwrap().query(),
+            next_page(&headers, API, path)
+                .ok()
+                .flatten()
+                .unwrap()
+                .query(),
             Some("page=2")
         );
         for url in [
@@ -374,7 +384,7 @@ mod tests {
                 header::LINK,
                 format!("<{url}>; rel=\"next\"").parse().unwrap(),
             );
-            assert!(next_page(&headers, path).is_err(), "{url}");
+            assert!(next_page(&headers, API, path).is_err(), "{url}");
         }
     }
 }

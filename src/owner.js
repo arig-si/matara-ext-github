@@ -19,7 +19,7 @@ async function request(path, options = {}) {
     redirect: "error",
   });
   if (response.status === 403) {
-    throw new Error("Open the Owner link from Matara to start a new session.");
+    throw new Error("Open the Owner link again to start a new session.");
   }
   if (!response.ok) {
     throw new Error(await response.text());

@@ -18,10 +18,10 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EXTENSION_KEY, Failure, HttpResult, State, base64_id,
+    Failure, HttpResult, State, base64_id,
     github::Repository,
+    grant::MANIFEST_WRITES,
     matches_key, single_header,
-    station::MANIFEST_WRITES,
     storage::{App, Identity},
 };
 
@@ -83,8 +83,7 @@ async fn owner_boundary(
     next: Next,
 ) -> HttpResult<Response> {
     let headers = request.headers();
-    if headers.contains_key(EXTENSION_KEY)
-        || single_header(headers, "host") != Some(state.authority.as_str())
+    if single_header(headers, "host") != Some(state.authority.as_str())
         || ((!request.method().is_safe() || headers.contains_key(header::ORIGIN))
             && single_header(headers, "origin") != Some(state.origin.as_str()))
     {
@@ -210,7 +209,7 @@ async fn installations(
         .lock()
         .await
         .clone()
-        .ok_or_else(crate::station::disconnected)?;
+        .ok_or_else(crate::grant::disconnected)?;
     tokio::time::timeout(Duration::from_secs(90), list_installations(&state, &app))
         .await
         .map_err(|_| Failure::upstream())?
@@ -266,7 +265,7 @@ impl ManifestRequest {
         let mut url = Url::parse("https://github.com").expect("fixed GitHub origin");
         let mut path = url.path_segments_mut().expect("GitHub origin uses paths");
         if let Self::Organisation { login } = self {
-            if !crate::station::valid_login(login)
+            if !crate::grant::valid_login(login)
                 || login.len() > 39
                 || login.contains('_')
                 || login.contains("--")

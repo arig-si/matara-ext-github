@@ -12,7 +12,7 @@ use jsonwebtoken::EncodingKey;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::{Failure, State, station::TokenCache};
+use crate::{Failure, State};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Identity {
@@ -63,7 +63,6 @@ pub(crate) struct App {
 
 #[derive(Default)]
 pub(crate) struct Connection {
-    pub tokens: TokenCache,
     bot_lookup: Mutex<()>,
 }
 
@@ -231,7 +230,7 @@ pub(crate) async fn bot_email(state: &State, app: &App) -> Result<String, Failur
     let current_app = current
         .as_ref()
         .filter(|current| connected(current))
-        .ok_or_else(crate::station::disconnected)?;
+        .ok_or_else(crate::grant::disconnected)?;
     if let Some(id) = current_app.bot_id() {
         return Ok(commit_email(slug, id));
     }
@@ -242,7 +241,7 @@ pub(crate) async fn bot_email(state: &State, app: &App) -> Result<String, Failur
     let current_app = current
         .as_mut()
         .filter(|current| connected(current))
-        .ok_or_else(crate::station::disconnected)?;
+        .ok_or_else(crate::grant::disconnected)?;
     let mut updated = current_app.clone();
     Arc::make_mut(&mut updated.credentials).bot_id = Some(id);
     state
